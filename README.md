@@ -31,6 +31,16 @@ Poi in **Variables**, imposta **`SNOOKER_ENABLED=true`**. Fino a quel momento il
 
 Il monitor è pianificato ogni **20 minuti**, con filtro **08:00–23:59 Europe/Rome**. Limiti: **48 chiamate quote** e **4 chiamate risultati** al giorno UTC. Questi limiti di sicurezza non sostituiscono il budget condiviso del piano MoviOdds: controllarlo prima di abilitare. Il campionamento può **perdere un transitorio 0–1**; non si tratta di un flusso frame-by-frame continuo. Le pianificazioni GitHub possono ritardare.
 
+### Prova ibrida
+
+1. Aggiungi la chiave di [SnookerAPI.net](https://snookerapi.net/) come secret `SNOOKERAPI_API_KEY`.
+2. Esegui il workflow con **preview_snookerapi** selezionato. Il test esegue una sola chiamata SnookerAPI, senza accessi a MoviOdds, invii Telegram o modifiche allo stato.
+3. Dopo la verifica, imposta la variabile **`SNOOKER_SOURCE=hybrid`**. La modalità predefinita è `moviodds`.
+
+In modalità ibrida, il monitor legge il tabellone SnookerAPI ogni 20 minuti (fino a 48 chiamate al giorno UTC). MoviOdds serve solo per le quote pre-match, fino a due chiamate al giorno UTC. Le finestre predefinite sono le 13:40 e le 19:40 italiane per le sessioni delle 14:00 e delle 20:00. Per altri programmi usa, ad esempio, `SNOOKER_PREMATCH_SLOTS=12:40,18:40`. La chiamata parte solo se SnookerAPI mostra almeno una partita programmata quel giorno. L'abbinamento richiede entrambe le identità e la data, senza duplicati. L'esito arriva dallo stesso tabellone live, senza chiamate ai risultati MoviOdds.
+
+Il test rispetta la frequenza e il budget del workflow, ma un risultato incompleto o una partita non abbinabile non genera alert. Se lo 0–1 passa fra due scansioni, resta possibile perdere il segnale.
+
 Report del giorno precedente alle **08:15**, report del mese precedente il primo del mese alle **09:00** (Europe/Rome); opzione manuale **preview**. Un invio Telegram ambiguo viene riservato per prevenire duplicati, ma può richiedere verifica manuale.
 
 ## Test e avvio

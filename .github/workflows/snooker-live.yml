@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '*/20 * * * *'
   workflow_dispatch:
+    inputs:
+      preview_snookerapi:
+        description: Verifica il feed SnookerAPI senza alert o richieste MoviOdds
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -28,19 +33,28 @@ jobs:
           hour=$(TZ=Europe/Rome date +%H)
           if [ "$hour" -ge 8 ]; then echo 'allowed=1' >> "$GITHUB_OUTPUT"; else echo 'allowed=0' >> "$GITHUB_OUTPUT"; fi
       - name: Test
-        if: steps.gate.outputs.allowed == '1'
+        if: steps.gate.outputs.allowed == '1' || inputs.preview_snookerapi == true
         run: python -m unittest discover -s tests -v
       - name: Monitor
-        if: steps.gate.outputs.allowed == '1'
-        run: python snooker_bot.py
+        if: steps.gate.outputs.allowed == '1' || inputs.preview_snookerapi == true
+        run: |
+          if [ "$PREVIEW_SNOOKERAPI" = "true" ]; then
+            python snooker_bot.py --preview-snookerapi
+          else
+            python snooker_bot.py
+          fi
         env:
+          PREVIEW_SNOOKERAPI: ${{ inputs.preview_snookerapi }}
+          SNOOKER_SOURCE: ${{ vars.SNOOKER_SOURCE }}
+          SNOOKER_PREMATCH_SLOTS: ${{ vars.SNOOKER_PREMATCH_SLOTS }}
+          SNOOKERAPI_API_KEY: ${{ secrets.SNOOKERAPI_API_KEY }}
           MOVIODDS_API_KEY: ${{ secrets.MOVIODDS_API_KEY }}
           SNOOKER_STATE_KEY: ${{ secrets.SNOOKER_STATE_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           TELEGRAM_PRIVATE_CHAT_ID: ${{ secrets.TELEGRAM_PRIVATE_CHAT_ID }}
       - name: Save encrypted state
-        if: always()
+        if: always() && inputs.preview_snookerapi != true
         shell: bash
         run: |
           if [ -f snooker_state.enc ]; then
