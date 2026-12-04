@@ -44,27 +44,39 @@ def message(r):
             f'S1 · Recupera immediatamente 1–1: {icon("s1")}\n'
             f'S2 · Vince la partita: {icon("s2")}')
 
-def send(r,token,chat,persist):
-    if r.get('telegram') is not None: return False
-    r['telegram']={'chat_id':str(chat),'message_id':None,'last_text':None}
+def send(r,token,chat,persist,receipt_key):
+    if r.get(receipt_key) is not None: return False
+    text=message(r)
+    receipt={'chat_id':str(chat),'message_id':None,'last_text':None}
+    r[receipt_key]=receipt
     persist()
-    result=telegram_request('sendMessage',token,{'chat_id':chat,'text':message(r),'disable_web_page_preview':True})
+    result=telegram_request('sendMessage',token,{'chat_id':chat,'text':text,'disable_web_page_preview':True})
     msg_id=result.get('message_id')
     if type(msg_id) is not int or msg_id<=0: return False
-    r['telegram']['message_id']=msg_id
-    r['telegram']['last_text']=message(r)
+    receipt['message_id']=msg_id
+    receipt['last_text']=text
     persist()
     return True
 
-def edit(r,token,persist):
-    t=r.get('telegram')
-    if not isinstance(t,dict) or not t.get('message_id') or not t.get('chat_id') or t.get('last_text')==message(r): return False
-    telegram_request('editMessageText',token,{'chat_id':t['chat_id'],'message_id':t['message_id'],'text':message(r)})
-    t['last_text']=message(r)
+def edit(r,token,chat,persist,receipt_key):
+    receipt=r.get(receipt_key)
+    if not isinstance(receipt,dict) or not receipt.get('message_id') or not receipt.get('chat_id'): return False
+    if receipt_key=='telegram_private' and receipt['chat_id']!=str(chat): return False
+    text=message(r)
+    if receipt.get('last_text')==text: return False
+    telegram_request('editMessageText',token,{'chat_id':receipt['chat_id'],'message_id':receipt['message_id'],'text':text})
+    receipt['last_text']=text
     persist()
     return True
 
-def run(state,now,fetch,persist,token='',chat='',*,dry_run=False):
+def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False):
+    destinations=[('telegram',chat)] if chat else []
+    if private_chat and private_chat!=chat:
+        if private_chat.isascii() and private_chat.isdecimal() and not private_chat.startswith('0'):
+            destinations.append(('telegram_private',private_chat))
+        else:
+            print('SNOOKER_TELEGRAM private_chat_invalid')
+
     budget=state['budget']
     day=now.date().isoformat()
     if budget.get('day')!=day: budget.update(day=day,odds=0,results=0)
@@ -77,7 +89,7 @@ def run(state,now,fetch,persist,token='',chat='',*,dry_run=False):
     data=fetch('/odds?sport=snooker')
     rows=data.get('matches')
     if not isinstance(rows,list): raise ValueError('No matches array')
-    new=[]
+    new=set()
     for row in rows:
         if not isinstance(row,dict): continue
         p=prematch(row,now)
@@ -89,8 +101,11 @@ def run(state,now,fetch,persist,token='',chat='',*,dry_run=False):
             sig=new_signal(row,state['prematch'][sid],now)
             if sig:
                 state['signals'][sid]=sig
-                new.append(sig)
-    due=any(not x['s2_closed'] and x.get('telegram',{}).get('message_id') for x in state['signals'].values() if x.get('telegram'))
+                new.add(sid)
+    due=any(
+        not record['s2_closed'] and any((record.get(key) or {}).get('message_id') for key in ('telegram','telegram_private'))
+        for record in state['signals'].values()
+    )
     results=[]
     if due and budget['results']<4 and budget.get('results_slot')!=int(now.timestamp())//5400:
         budget['results']+=1
@@ -105,12 +120,13 @@ def run(state,now,fetch,persist,token='',chat='',*,dry_run=False):
         if time_utc(record['observed_at'])<now-timedelta(days=3) and not record['s2_closed']:
             record['s2_closed']=True
             if not record['s1_closed']: record['s1_closed']=True
-        if dry_run or not token or not chat: continue
-        try:
-            if record in new: send(record,token,chat,persist)
-            else: edit(record,token,persist)
-        except (urllib.error.HTTPError,urllib.error.URLError,OSError,ValueError) as e:
-            print('SNOOKER_TELEGRAM unavailable',type(e).__name__)
+        if dry_run or not token: continue
+        for receipt_key,destination in destinations:
+            try:
+                if sid in new: send(record,token,destination,persist,receipt_key)
+                else: edit(record,token,destination,persist,receipt_key)
+            except (urllib.error.HTTPError,urllib.error.URLError,OSError,ValueError) as e:
+                print('SNOOKER_TELEGRAM unavailable',receipt_key,type(e).__name__)
     for sid,p in list(state['prematch'].items()):
         start=time_utc(p.get('kickoff'))
         if not start or start<now-timedelta(days=2): del state['prematch'][sid]
@@ -128,7 +144,8 @@ def main():
     state_path=Path('snooker_state.enc')
     state=load(state_path,cipher)
     def persist(): save(state_path,cipher,state)
-    try: run(state,datetime.now(timezone.utc),lambda p:get(p,key),persist,token or '',chat or '',dry_run=args.dry_run)
+    private_chat=os.environ.get('TELEGRAM_PRIVATE_CHAT_ID','').strip()
+    try: run(state,datetime.now(timezone.utc),lambda p:get(p,key),persist,token or '',chat or '',private_chat=private_chat,dry_run=args.dry_run)
     finally:
         if not args.dry_run: persist()
 

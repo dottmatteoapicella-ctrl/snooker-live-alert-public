@@ -1,6 +1,6 @@
 # 🎱 Snooker Live Alert — strategie sperimentali S1/S2
 
-Bot GitHub Actions pubblico, feed MoviOdds, un messaggio Telegram per match idoneo. Nessuna scommessa automatica. Codice pubblico ma chiavi e stato riservati.
+Bot GitHub Actions pubblico, feed MoviOdds, un messaggio Telegram per match idoneo e per destinazione. Nessuna scommessa automatica. Codice pubblico ma chiavi e stato riservati.
 
 ## Strategie
 
@@ -19,6 +19,9 @@ In **Settings → Secrets and variables → Actions → Secrets**:
 | `TELEGRAM_BOT_TOKEN` | Token del bot Telegram, autorizzato nel nuovo canale |
 | `TELEGRAM_CHANNEL_ID` | ID numerico canale, tipicamente `-100...` |
 | `SNOOKER_STATE_KEY` | Nuova chiave Fernet distinta per questo repo |
+| `TELEGRAM_PRIVATE_CHAT_ID` | Facoltativo. ID numerico positivo della chat privata con il bot |
+
+Con `TELEGRAM_PRIVATE_CHAT_ID` gli alert e le spunte arrivano anche in chat privata. La chat dev'essere già avviata con il bot. I report vengono pubblicati nel canale.
 
 Genera la chiave Fernet in locale con `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`; non pubblicarla. Lo storico sarà cifrato in `snooker_state.enc`.
 
