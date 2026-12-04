@@ -6,6 +6,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import urllib.error
 import urllib.request
+import snooker_api
 from snooker_state import load,save
 from snooker_strategy import prematch,new_signal,live_update,settle,stats,time_utc
 
@@ -84,17 +85,35 @@ def edit(r,token,chat,persist,receipt_key):
     persist()
     return True
 
-def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False):
-    destinations=[('telegram',chat)] if chat else []
-    if private_chat and private_chat!=chat:
-        if private_chat.isascii() and private_chat.isdecimal() and not private_chat.startswith('0'):
-            destinations.append(('telegram_private',private_chat))
-        else:
-            print('SNOOKER_TELEGRAM private_chat_invalid')
-
+def daily_budget(state,now):
     budget=state['budget']
     day=now.date().isoformat()
-    if budget.get('day')!=day: budget.update(day=day,odds=0,results=0)
+    if budget.get('day')!=day:
+        budget.update(day=day,odds=0,results=0,snookerapi=0,snookerapi_blocked=False)
+    return budget
+
+def observe(state,rows,now):
+    new=set()
+    for row in rows:
+        if not isinstance(row,dict): continue
+        p=prematch(row,now)
+        if p: state['prematch'][p['id']]=p
+        sid=str(row.get('id',''))
+        if sid in state['signals']:
+            live_update(state['signals'][sid],row,now)
+            if row.get('snookerapi_match_id'):
+                state['signals'][sid]['snookerapi_match_id']=row['snookerapi_match_id']
+        elif sid in state['prematch']:
+            sig=new_signal(row,state['prematch'][sid],now)
+            if sig:
+                if row.get('snookerapi_match_id'):
+                    sig['snookerapi_match_id']=row['snookerapi_match_id']
+                state['signals'][sid]=sig
+                new.add(sid)
+    return new
+
+def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False):
+    budget=daily_budget(state,now)
     if budget['odds']>=48 or budget.get('odds_slot')==int(now.timestamp())//1200:
         print('SNOOKER_BUDGET odds_skip')
         return
@@ -104,19 +123,7 @@ def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False
     data=fetch('/odds?sport=snooker')
     rows=data.get('matches')
     if not isinstance(rows,list): raise ValueError('No matches array')
-    new=set()
-    for row in rows:
-        if not isinstance(row,dict): continue
-        p=prematch(row,now)
-        if p: state['prematch'][p['id']]=p
-        sid=str(row.get('id',''))
-        if sid in state['signals']:
-            live_update(state['signals'][sid],row,now)
-        elif sid in state['prematch']:
-            sig=new_signal(row,state['prematch'][sid],now)
-            if sig:
-                state['signals'][sid]=sig
-                new.add(sid)
+    new=observe(state,rows,now)
     due=any(
         not record['s2_closed'] and any((record.get(key) or {}).get('message_id') for key in ('telegram','telegram_private'))
         for record in state['signals'].values()
@@ -129,6 +136,16 @@ def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False
         payload=fetch('/results?sport=snooker')
         if not isinstance(payload.get('results'),list): raise ValueError('No results array')
         results=payload['results']
+    finish_cycle(state,now,new,results,persist,token,chat,private_chat,dry_run)
+    print('SNOOKER_SCAN',json.dumps({'rows':len(rows),'prematch_cached':len(state['prematch']),'new_signals':len(new),'stats':stats(state['signals']),'odds_calls_today':budget['odds'],'results_calls_today':budget['results']}))
+
+def finish_cycle(state,now,new,results,persist,token,chat,private_chat,dry_run):
+    destinations=[('telegram',chat)] if chat else []
+    if private_chat and private_chat!=chat:
+        if private_chat.isascii() and private_chat.isdecimal() and not private_chat.startswith('0'):
+            destinations.append(('telegram_private',private_chat))
+        else:
+            print('SNOOKER_TELEGRAM private_chat_invalid')
     by_id={str(r.get('fixture_id')):r for r in results if isinstance(r,dict)}
     for sid,record in state['signals'].items():
         if sid in by_id: settle(record,by_id[sid],now)
@@ -145,12 +162,70 @@ def run(state,now,fetch,persist,token='',chat='',*,private_chat='',dry_run=False
     for sid,p in list(state['prematch'].items()):
         start=time_utc(p.get('kickoff'))
         if not start or start<now-timedelta(days=2): del state['prematch'][sid]
-    print('SNOOKER_SCAN',json.dumps({'rows':len(rows),'prematch_cached':len(state['prematch']),'new_signals':len(new),'stats':stats(state['signals']),'odds_calls_today':budget['odds'],'results_calls_today':budget['results']}))
+
+def run_hybrid(state,now,fetch,fetch_matches,persist,slots,token='',chat='',*,private_chat='',dry_run=False):
+    budget=daily_budget(state,now)
+    interval=int(now.timestamp())//1200
+    if budget.get('snookerapi_blocked') or budget.get('snookerapi',0)>=48 or budget.get('snookerapi_slot')==interval:
+        print('SNOOKER_HYBRID api_skip')
+        return
+    budget['snookerapi']=budget.get('snookerapi',0)+1
+    budget['snookerapi_slot']=interval
+    if not dry_run: persist()
+    try:
+        matches=fetch_matches()
+    except urllib.error.HTTPError as error:
+        if error.code in (401,403,429):
+            budget['snookerapi_blocked']=True
+        print('SNOOKER_HYBRID snookerapi_http',error.code)
+        raise
+
+    local=now.astimezone(snooker_api.ROME)
+    slot=local.replace(minute=local.minute//20*20).strftime('%H:%M')
+    if (slot in slots and budget['odds']<2 and budget.get('odds_slot')!=interval
+            and snooker_api.has_scheduled_match(matches,now)):
+        budget['odds']+=1
+        budget['odds_slot']=interval
+        if not dry_run: persist()
+        try:
+            upcoming=fetch('/odds?sport=snooker').get('matches')
+            if not isinstance(upcoming,list): raise ValueError('No matches array')
+            for row in upcoming:
+                record=prematch(row,now)
+                if record:
+                    state['prematch'][record['id']]=record
+        except (OSError,ValueError) as error:
+            print('SNOOKER_HYBRID odds_unavailable',type(error).__name__)
+
+    live_rows,results=snooker_api.matched_rows(matches,state,now)
+    new=observe(state,live_rows,now)
+    finish_cycle(state,now,new,results,persist,token,chat,private_chat,dry_run)
+    print('SNOOKER_HYBRID',json.dumps({
+        'snookerapi_rows':len(matches),'statuses':snooker_api.status_counts(matches),
+        'matched_live':len(live_rows),'matched_results':len(results),'new_signals':len(new),
+        'prematch_cached':len(state['prematch']),'snookerapi_calls_today':budget['snookerapi'],
+        'odds_calls_today':budget['odds'],'stats':stats(state['signals']),
+    }))
 
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--preview-snookerapi',action='store_true')
     args=parser.parse_args()
+    now=datetime.now(timezone.utc)
+    snooker_key=os.environ.get('SNOOKERAPI_API_KEY','').strip()
+    if args.preview_snookerapi:
+        if not snooker_key: raise SystemExit('Missing SNOOKERAPI_API_KEY')
+        matches=snooker_api.fetch_matches(snooker_key,now)
+        print('SNOOKERAPI_PREVIEW',json.dumps({
+            'rows':len(matches),'statuses':snooker_api.status_counts(matches),
+        }))
+        return
+    source=os.environ.get('SNOOKER_SOURCE','').strip() or 'moviodds'
+    if source not in ('moviodds','hybrid'):
+        raise SystemExit('SNOOKER_SOURCE must be moviodds or hybrid')
+    if source=='hybrid' and not snooker_key:
+        raise SystemExit('Missing SNOOKERAPI_API_KEY for hybrid mode')
     key=os.environ.get('MOVIODDS_API_KEY')
     cipher=os.environ.get('SNOOKER_STATE_KEY')
     if not key or not cipher: raise SystemExit('Missing MOVIODDS_API_KEY / SNOOKER_STATE_KEY secrets')
@@ -160,7 +235,13 @@ def main():
     state=load(state_path,cipher)
     def persist(): save(state_path,cipher,state)
     private_chat=os.environ.get('TELEGRAM_PRIVATE_CHAT_ID','').strip()
-    try: run(state,datetime.now(timezone.utc),lambda p:get(p,key),persist,token or '',chat or '',private_chat=private_chat,dry_run=args.dry_run)
+    try:
+        if source=='hybrid':
+            slots=snooker_api.quote_slots(os.environ.get('SNOOKER_PREMATCH_SLOTS','').strip() or snooker_api.DEFAULT_QUOTE_SLOTS)
+            run_hybrid(state,now,lambda p:get(p,key),lambda:snooker_api.fetch_matches(snooker_key,now),
+                       persist,slots,token or '',chat or '',private_chat=private_chat,dry_run=args.dry_run)
+        else:
+            run(state,now,lambda p:get(p,key),persist,token or '',chat or '',private_chat=private_chat,dry_run=args.dry_run)
     finally:
         if not args.dry_run: persist()
 
