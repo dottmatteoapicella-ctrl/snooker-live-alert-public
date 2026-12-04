@@ -1,7 +1,5 @@
 name: Snooker S1 S2 Live
 on:
-  schedule:
-    - cron: '*/20 * * * *'
   workflow_dispatch:
     inputs:
       preview_snookerapi:

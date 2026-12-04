@@ -29,7 +29,7 @@ Poi in **Variables**, imposta **`SNOOKER_ENABLED=true`**. Fino a quel momento il
 
 ## Frequenza e limiti
 
-Il monitor è pianificato ogni **20 minuti**, con filtro **08:00–23:59 Europe/Rome**. Limiti: **48 chiamate quote** e **4 chiamate risultati** al giorno UTC. Questi limiti di sicurezza non sostituiscono il budget condiviso del piano MoviOdds: controllarlo prima di abilitare. Il campionamento può **perdere un transitorio 0–1**; non si tratta di un flusso frame-by-frame continuo. Le pianificazioni GitHub possono ritardare.
+Cron-job.org avvia il monitor live ogni **20 minuti**, tra le **08:00 e le 23:59 Europe/Rome**, tramite `workflow_dispatch` sul branch `main`. Limiti: **48 chiamate quote** e **4 chiamate risultati** al giorno UTC. Questi limiti di sicurezza non sostituiscono il budget condiviso del piano MoviOdds: controllarlo prima di abilitare. Il campionamento può **perdere un transitorio 0–1**; non si tratta di un flusso frame-by-frame continuo. L’orario di esecuzione dipende anche dalla coda di GitHub Actions.
 
 ### Prova ibrida
 
