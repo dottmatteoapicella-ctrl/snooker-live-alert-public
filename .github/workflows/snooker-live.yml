@@ -1,0 +1,51 @@
+name: Snooker S1 S2 Live
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: snooker-encrypted-state
+  cancel-in-progress: false
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main' && vars.SNOOKER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Gate Europe/Rome 08:00-23:59
+        id: gate
+        shell: bash
+        run: |
+          hour=$(TZ=Europe/Rome date +%H)
+          if [ "$hour" -ge 8 ]; then echo 'allowed=1' >> "$GITHUB_OUTPUT"; else echo 'allowed=0' >> "$GITHUB_OUTPUT"; fi
+      - name: Test
+        if: steps.gate.outputs.allowed == '1'
+        run: python -m unittest discover -s tests -v
+      - name: Monitor
+        if: steps.gate.outputs.allowed == '1'
+        run: python snooker_bot.py
+        env:
+          MOVIODDS_API_KEY: ${{ secrets.MOVIODDS_API_KEY }}
+          SNOOKER_STATE_KEY: ${{ secrets.SNOOKER_STATE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+      - name: Save encrypted state
+        if: always()
+        shell: bash
+        run: |
+          if [ -f snooker_state.enc ]; then
+            git config user.name github-actions
+            git config user.email github-actions@github.com
+            git add -f snooker_state.enc
+            git diff --cached --quiet || git commit -m 'Update encrypted snooker state'
+            git push origin HEAD:main
+          fi
