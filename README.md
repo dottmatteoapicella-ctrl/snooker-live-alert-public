@@ -1,1 +1,42 @@
-# snooker-live-alert-public
+# 🎱 Snooker Live Alert — strategie sperimentali S1/S2
+
+Bot GitHub Actions pubblico, feed MoviOdds, un messaggio Telegram per match idoneo. Nessuna scommessa automatica. Codice pubblico ma chiavi e stato riservati.
+
+## Strategie
+
+- **S1**: favorita pre-match quota **1,30–1,80** perde il primo frame ed è sotto **0–1**. Positivo se il punteggio passa a **1–1**; negativo se la sfavorita arriva a **0–2**. Se il bot osserva direttamente **1–2**, l'esito è **non verificabile**.
+- **S2**: sulla stessa situazione, la favorita **vince il match**. La conferma richiede una voce `status=finished` coerente da `/results?sport=snooker`. Uno stato `unknown` non viene conteggiato come sconfitta.
+- La favorita è individuata soltanto con **due quote pre-match del mercato vincente partita** non sospese, con quote e punteggi non obsoleti. Nessun alert dedotto se il primo punteggio osservato è già 0–2.
+- I report contano le consegne Telegram confermate, separano S1/S2 e formato del match (quando il feed lo fornisce); il tasso è ✅/(✅ + ❌).
+
+## Configurazione obbligatoria
+
+In **Settings → Secrets and variables → Actions → Secrets**:
+
+| Secret | Valore |
+|---|---|
+| `MOVIODDS_API_KEY` | La chiave MoviOdds già utilizzata dagli altri bot |
+| `TELEGRAM_BOT_TOKEN` | Token del bot Telegram, autorizzato nel nuovo canale |
+| `TELEGRAM_CHANNEL_ID` | ID numerico canale, tipicamente `-100...` |
+| `SNOOKER_STATE_KEY` | Nuova chiave Fernet distinta per questo repo |
+
+Genera la chiave Fernet in locale con `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`; non pubblicarla. Lo storico sarà cifrato in `snooker_state.enc`.
+
+Poi in **Variables**, imposta **`SNOOKER_ENABLED=true`**. Fino a quel momento il monitor non esegue chiamate o alert. Gli altri bot non vengono toccati.
+
+## Frequenza e limiti
+
+Il monitor è pianificato ogni **20 minuti**, con filtro **08:00–23:59 Europe/Rome**. Limiti: **48 chiamate quote** e **4 chiamate risultati** al giorno UTC. Questi limiti di sicurezza non sostituiscono il budget condiviso del piano MoviOdds: controllarlo prima di abilitare. Il campionamento può **perdere un transitorio 0–1**; non si tratta di un flusso frame-by-frame continuo. Le pianificazioni GitHub possono ritardare.
+
+Report del giorno precedente alle **08:15**, report del mese precedente il primo del mese alle **09:00** (Europe/Rome); opzione manuale **preview**. Un invio Telegram ambiguo viene riservato per prevenire duplicati, ma può richiedere verifica manuale.
+
+## Test e avvio
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+Dopo aver configurato chiavi, canale e variabile, esegui manualmente il workflow **Snooker S1 S2 Live** per verificare il feed reale. È normale che un giro riuscito non invii notifiche se non ci sono segnali.
+
+**Limite noto**: per snooker MoviOdds documenta che bet365 può togliere il match prima che il frame decisivo compaia. I risultati `unknown` non sono conteggiati come vittorie o sconfitte. Non sono ancora state confermate su un match reale le quote vincente, il punteggio live e l'invio Telegram.
