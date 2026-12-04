@@ -14,9 +14,24 @@ URL='https://moviodds.com'
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
+def open_moviodds(opener, request, kind, timeout=25):
+    """Record the HTTP outcome without logging request URLs or headers."""
+    status = "transport"
+    try:
+        response = opener.open(request, timeout=timeout)
+        status = response.status
+        return response
+    except urllib.error.HTTPError as error:
+        status = error.code
+        raise
+    finally:
+        print("MOVIODDS_USAGE", datetime.now(timezone.utc).isoformat(), kind, status, flush=True)
+
+
 def get(path,key):
     req=urllib.request.Request(URL+path,headers={'X-API-Key':key,'Accept':'application/json'})
-    with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as resp:
+    kind = path.partition("?")[0].strip("/")
+    with open_moviodds(urllib.request.build_opener(NoRedirect()), req, kind) as resp:
         payload=json.load(resp)
     if not isinstance(payload,dict): raise ValueError('Malformed response')
     return payload
